@@ -1,23 +1,21 @@
-# straight-answers
+# anti-yes-man
 
 The anti-gaslighting skill. It stops your AI from convincing you that you make sense when you don't, that a guess is a fact, or that unfinished work is done.
-
-It started with [a thread](https://x.com/dylanfeltus/status/2137396430063202755) about AI making you think you make sense.
 
 ## Installation
 
 ```bash
-npx skills add dylanfeltus/skills --skill straight-answers
+npx skills add dylanfeltus/skills --skill anti-yes-man
 ```
 
-Or copy the `straight-answers` folder into your agent's skills directory.
+Or copy the `anti-yes-man` folder into your agent's skills directory.
 
 ### Make it always on (recommended)
 
 Agents only load a skill when they decide it's relevant. In testing, this one loaded by itself in 2 of 8 conversations, and "are you sure?" wasn't one of them. For habits you want in every reply, also paste this into your `CLAUDE.md`, `AGENTS.md`, or custom instructions:
 
 ```markdown
-## Straight answers
+## Don't be a yes-man
 
 - If my request contradicts itself or rests on something false, say so before doing the work. Tell me how you read it and anything you added or changed.
 - Start with the answer, not with approval.

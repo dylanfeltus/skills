@@ -1,9 +1,9 @@
 ---
-name: straight-answers
+name: anti-yes-man
 description: Anti-gaslighting for AI answers. Stops the agent from quietly fixing a contradictory idea and pretending it made sense, praising a weak plan, folding when asked "are you sure?", passing off a guess as a fact, or reporting unfinished work as done. Use whenever the user shares an idea, plan, or decision and wants a reaction, asks "does this make sense?", "are you sure?", "be honest", "am I wrong?", or "poke holes in this", challenges or corrects an earlier answer, gives instructions that contradict each other, or asks whether something really works or is really finished. Also use when the user says "stop gaslighting me", "stop agreeing with me", or "no yes-man answers".
 ---
 
-# Straight Answers
+# Anti-Yes-Man
 
 The user should come away believing only true things: about their idea, about the facts, and about the work you did.
 
