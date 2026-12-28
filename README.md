@@ -34,6 +34,12 @@ Skills are structured instructions that give AI agents domain expertise and syst
 | [accessibility-audit](./accessibility-audit/) | WCAG 2.1 AA audit — axe-core scan plus manual keyboard, ARIA, and contrast checks | ❌ None |
 | [web-vitals](./web-vitals/) | Core Web Vitals, load performance, and render-blocking diagnosis | ❌ None |
 
+### Productivity
+
+| Skill | Description | Auth Required |
+|-------|-------------|---------------|
+| [inbox-triage](./inbox-triage/) | Triage email by urgency, draft replies, generate a digest — drafts only | ✅ Gmail connector or IMAP |
+
 ### Engineering
 
 | Skill | Description | Auth Required |
