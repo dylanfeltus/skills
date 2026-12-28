@@ -71,6 +71,21 @@ JSON.stringify({
 
 ## 2. Manual Checks
 
+Define this helper once per page load. The snippets below use it so that every finding comes back with a selector you can put in the report:
+
+```javascript
+window.sel = el => {
+  if (el.id) return '#' + CSS.escape(el.id);
+  const path = [];
+  for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+    if (n.id) { path.unshift('#' + CSS.escape(n.id)); break; }
+    const same = n.parentElement ? [...n.parentElement.children].filter(c => c.tagName === n.tagName) : [n];
+    path.unshift(n.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ''));
+  }
+  return path.join(' > ');
+};
+```
+
 ### Color & Contrast
 
 - [ ] Text meets WCAG AA (4.5:1 normal, 3:1 for large text)
@@ -79,10 +94,23 @@ JSON.stringify({
 - [ ] Focus indicators have sufficient contrast against both the element and the page
 
 ```javascript
+// Most text elements have a transparent background of their own, so walk up
+// to the ancestor that actually paints behind them.
 const el = document.querySelector('[selector]');
 const s = getComputedStyle(el);
-({ color: s.color, background: s.backgroundColor, size: s.fontSize, weight: s.fontWeight });
+let background = 'rgb(255, 255, 255)', from = 'browser default', needsEyes = false;
+for (let n = el; n; n = n.parentElement) {
+  const b = getComputedStyle(n);
+  if (b.backgroundImage !== 'none') needsEyes = true;          // gradient or image
+  if (/^rgba\(.*, 0\)$/.test(b.backgroundColor)) continue;     // fully transparent
+  if (/^rgba\(|\/ /.test(b.backgroundColor)) needsEyes = true;  // partly transparent
+  background = b.backgroundColor; from = sel(n);
+  break;
+}
+({ color: s.color, background, from, needsEyes, size: s.fontSize, weight: s.fontWeight });
 ```
+
+If `needsEyes` is true, the text sits on an image, gradient, or translucent layer. Check it from a screenshot rather than computing a ratio from these values.
 
 ### Images & Media
 
@@ -94,7 +122,7 @@ const s = getComputedStyle(el);
 
 ```javascript
 // Missing alt entirely
-document.querySelectorAll('img:not([alt])').length;
+[...document.querySelectorAll('img:not([alt])')].map(sel);
 
 // Present but uninformative. Note: alt="" is EXCLUDED — it is the correct
 // markup for decorative images, and flagging it produces false positives
@@ -104,7 +132,7 @@ document.querySelectorAll('img:not([alt])').length;
   if (alt === '') return false;                       // decorative, correct
   return ['image','photo','picture','icon','logo','graphic'].includes(alt.toLowerCase())
     || /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(alt);
-}).map(i => ({ src: i.src.slice(-40), alt: i.alt }));
+}).map(i => ({ selector: sel(i), src: i.src.slice(-40), alt: i.alt }));
 ```
 
 ### Keyboard Navigation
@@ -120,15 +148,23 @@ document.querySelectorAll('img:not([alt])').length;
 Tab through the page and record the focus order. Compare it against the visual layout:
 
 ```javascript
+// Disabled, hidden, and inert elements are skipped: Tab never reaches them.
 [...document.querySelectorAll(
-  'a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])'
-)].map((el,i) => ({
+  'a[href],button,input,select,textarea,summary,[contenteditable="true"],[tabindex]'
+)].filter(el => el.tabIndex >= 0
+  && !el.matches(':disabled') && !el.closest('[inert]')
+  && el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
+).sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity) || 0   // positive tabindex goes first
+).map((el, i) => ({
   i,
-  tag: el.tagName,
+  selector: sel(el),
   tabindex: el.getAttribute('tabindex'),
-  label: (el.textContent || el.value || el.getAttribute('aria-label') || '').trim().slice(0,40)
+  label: (el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.textContent
+    || el.value || el.alt || el.placeholder || '').trim().slice(0,40)
 }));
 ```
+
+This is the *expected* order. It can't detect a keyboard trap or a missing focus ring, so press Tab through the page as well.
 
 Positive `tabindex` values (> 0) are almost always a bug — they override document order and break as soon as the DOM changes.
 
@@ -148,7 +184,7 @@ let prev = 0;
   const lvl = +h.tagName[1];
   const skipped = prev && lvl > prev + 1;
   prev = lvl;
-  return `${skipped ? '⚠️ SKIP ' : ''}${h.tagName}: ${h.textContent.trim().slice(0,50)}`;
+  return `${skipped ? '⚠️ SKIP ' : ''}${h.tagName}: ${h.textContent.trim().slice(0,50)} (${sel(h)})`;
 });
 
 // Landmarks
@@ -166,11 +202,14 @@ let prev = 0;
 
 ```javascript
 [...document.querySelectorAll('input,select,textarea')].filter(i => {
-  if (i.type === 'hidden') return false;
-  const byFor = i.id && document.querySelector(`label[for="${CSS.escape(i.id)}"]`);
-  return !byFor && !i.closest('label')
-    && !i.getAttribute('aria-label') && !i.getAttribute('aria-labelledby');
-}).map(i => ({ tag: i.tagName, type: i.type, name: i.name, placeholder: i.placeholder }));
+  // Buttons are named by their value or alt, not by a <label>.
+  // submit and reset get a default name from the browser.
+  if (['hidden', 'submit', 'reset'].includes(i.type)) return false;
+  if (i.getAttribute('aria-label') || i.getAttribute('aria-labelledby') || i.title) return false;
+  if (i.type === 'button') return !i.value;
+  if (i.type === 'image') return !i.alt;
+  return !i.labels?.length;
+}).map(i => ({ selector: sel(i), type: i.type, name: i.name, placeholder: i.placeholder }));
 ```
 
 ### ARIA
@@ -182,10 +221,13 @@ let prev = 0;
 - [ ] No redundant ARIA (`role="link"` on an `<a>`)
 
 ```javascript
-// Focusable content hidden from assistive tech — a real trap
+// Focusable content hidden from assistive tech — a real trap.
+// Checks the aria-hidden element itself as well as what's inside it.
 [...document.querySelectorAll('[aria-hidden="true"]')]
-  .filter(el => el.querySelector('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])'))
-  .map(el => el.tagName + '.' + el.className);
+  .flatMap(el => [el, ...el.querySelectorAll('*')])
+  .filter(el => el.matches('a[href],button,input,select,textarea,summary,[tabindex]')
+    && el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0)
+  .map(sel);
 ```
 
 The first rule of ARIA is not to use ARIA: a native `<button>` beats `role="button"` every time.
