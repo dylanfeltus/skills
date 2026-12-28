@@ -20,7 +20,7 @@ Find the maintenance debt everyone agrees matters and nobody does: stale branche
 ## Hard Rules
 
 0. **Never force-push.** To anything, ever.
-1. **Never delete a branch with unmerged commits.** Verify first — see below.
+1. **Never delete a branch with work that isn't in the default branch.** Verify first — see below.
 2. **Never merge a PR** without explicit instruction.
 3. **Never close an issue.** Flag for triage; a human decides.
 4. **Never assume the default branch is `main`.** Check.
@@ -55,7 +55,10 @@ git fetch --prune
 # %(symref) is non-empty for origin/HEAD -- exclude it. It is not a branch,
 # but it resolves to the default branch, so it would sail through the
 # unmerged-commit gate below and get reported as safe to delete.
-git for-each-ref --format='%(refname:short) %(symref)' refs/remotes/origin   | awk '$2 == "" {print $1}'   | grep -v "^origin/$DEFAULT$"   | while read -r b; do
+git for-each-ref --format='%(refname:short) %(symref)' refs/remotes/origin \
+  | awk '$2 == "" {print $1}' \
+  | grep -v "^origin/$DEFAULT$" \
+  | while read -r b; do
       last=$(git log -1 --format=%ci "$b")
       age=$(( ( $(date +%s) - $(git log -1 --format=%ct "$b") ) / 86400 ))
       echo "$age days | $last | $b"
@@ -64,18 +67,35 @@ git for-each-ref --format='%(refname:short) %(symref)' refs/remotes/origin   | a
 
 ### The check that matters
 
-**Before recommending deletion of any branch**, confirm nothing would be lost:
+**Before recommending deletion of any branch**, confirm nothing would be lost. "It was merged" is not sufficient — commits are routinely pushed *after* a merge, and those are exactly the ones people lose.
+
+A branch is safe on either of two kinds of evidence:
+
+1. **No unmerged commits.** `git log origin/$DEFAULT..origin/$BRANCH` is empty.
+2. **Squash- or rebase-merged, and untouched since.** Those merges write new commits to `$DEFAULT`, so the log above is never empty, even though all the work landed. Instead, compare the branch tip with the last commit of its merged PR. If they match, nothing was pushed after the merge.
 
 ```bash
-git log origin/$DEFAULT..$BRANCH --oneline
+check_branch() {   # usage: check_branch feature/thing   (no origin/ prefix)
+  tip=$(git rev-parse "origin/$1") || return 1
+  ahead=$(git rev-list --count "origin/$DEFAULT..origin/$1") || return 1
+  open=$( { gh pr list --state open --head "$1" --json number --jq '.[].number' &&
+            gh pr list --state open --base "$1" --json number --jq '.[].number'; } ) || return 1
+  # --base matters: a PR merged into some other branch has not reached $DEFAULT
+  merged=$(gh pr list --state merged --base "$DEFAULT" --head "$1" --limit 100 \
+    --json number,headRefOid --jq ".[] | select(.headRefOid == \"$tip\") | .number") || return 1
+  if   [ -n "$open" ];      then echo "KEEP  $1: open PR #$(echo $open)"
+  elif [ "$ahead" -eq 0 ];  then echo "SAFE  $1: 0 unmerged commits"
+  elif [ -n "$merged" ];    then echo "SAFE  $1: tip matches merged PR #$(echo $merged)"
+  else                           echo "KEEP  $1: $ahead commits not in $DEFAULT"
+  fi
+}
 ```
 
-**If this returns any commits, do not recommend deletion.** The branch contains work that never landed. "It was merged" is not sufficient — commits are routinely pushed *after* a merge, and those are exactly the ones people lose.
+**If neither holds, do not recommend deletion.** If the function prints nothing, a lookup failed: treat the branch as unverified and keep it.
 
 Full gate before recommending removal:
 
-- [ ] `git log origin/$DEFAULT..$BRANCH` is empty
-- [ ] No open PR references the branch
+- [ ] `check_branch` reports `SAFE`
 - [ ] Not referenced in an open issue or PR discussion
 - [ ] Not in the user's configured exceptions
 
@@ -103,17 +123,24 @@ No activity — comments, commits, reviews — in N days (default 14), and CI is
 gh pr list --state open --limit 100 \
   --json number,title,author,updatedAt,isDraft,reviewDecision,mergeable,statusCheckRollup \
   --jq '.[] | {
-    n: .number, updated: .updatedAt[:10], review: (.reviewDecision // "none"),
+    n: .number, updated: .updatedAt[:10],
+    review: (if (.reviewDecision // "") == "" then "none" else .reviewDecision end),
     mergeable: .mergeable, draft: .isDraft,
-    ci: ([.statusCheckRollup[]? | .conclusion // .state]
+    ci: ([.statusCheckRollup[]?
+          | if (.status // "COMPLETED") != "COMPLETED" then "PENDING"
+            else (.conclusion // .state) end]
          | if length == 0 then "none"
-           elif any(. == "FAILURE" or . == "TIMED_OUT" or . == "CANCELLED") then "failing"
-           elif any(. == "PENDING" or . == "IN_PROGRESS" or . == null) then "pending"
-           else "passing" end),
+           elif any(IN("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED",
+                       "ACTION_REQUIRED", "STARTUP_FAILURE")) then "failing"
+           elif any(IN("PENDING", "EXPECTED")) then "pending"
+           elif all(IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "passing"
+           else "unknown" end),
     title: .title[:50] }'
 ```
 
 `statusCheckRollup` is required, not optional. Without it neither `reviewDecision` nor `mergeable` tells you whether CI is green — so you cannot apply the "CI is not pending" staleness condition, and you cannot tell **Ready** (approved + green) from an approved PR sitting on a red build. Those need opposite actions.
+
+Check `status` before `conclusion`: a queued or running check has an *empty* conclusion, not a missing one, so reading `conclusion` alone reports unfinished CI as passing.
 
 ### Triage matrix
 
@@ -148,13 +175,18 @@ Automated hygiene check.
 
 ```bash
 # Portable 90-day cutoff: GNU date uses -d, BSD/macOS uses -v
-CUTOFF=$(date -u -d '90 days ago' +%Y-%m-%d 2>/dev/null       || date -u -v-90d +%Y-%m-%d 2>/dev/null)   || { echo "could not compute cutoff date" >&2; exit 1; }
+CUTOFF=$(date -u -d '90 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-90d +%Y-%m-%d)
 
-# --limit caps the fetch; pass a bound above the open-issue count so the
-# audit covers the whole repo. Totals reported from a truncated fetch are
-# wrong in a way nobody can see.
-OPEN=$(gh issue list --state open --limit 1000 --json number --jq 'length')
-gh issue list --state open --limit "$((OPEN > 0 ? OPEN : 1))"   --json number,title,updatedAt,assignees,labels,milestone   --jq --arg cutoff "$CUTOFF" '.[] | select(.updatedAt[:10] < $cutoff)'
+# --limit caps the fetch, so pass a bound that can't be below the open-issue
+# count. GitHub's open_issues_count includes PRs, so it is always high enough.
+MAX=$(gh api 'repos/{owner}/{repo}' --jq '.open_issues_count + 1')
+
+# Pipe to jq: gh's built-in --jq flag does not accept --arg.
+gh issue list --state open --limit "$MAX" \
+  --json number,title,updatedAt,assignees,labels,milestone \
+  | jq --arg cutoff "$CUTOFF" '
+      if $cutoff == "" then error("no cutoff date") else . end
+      | { open: length, stale: map(select(.updatedAt[:10] < $cutoff)) }'
 ```
 
 Two failure modes this avoids: `date -d` doesn't exist on macOS, where the substitution fails and leaves an empty cutoff — every issue then compares as stale or none do, silently. And a repo with more than the fetched limit audits a subset while the report still presents repo-wide totals.
@@ -224,10 +256,16 @@ Critical or high vulnerabilities get surfaced immediately, not batched into the 
 Default branch: `[name]`
 
 ### Branches — N total
-| Branch | Age | Merged | Unmerged commits | Recommend |
-|--------|-----|--------|------------------|-----------|
-| `old/thing` | 94d | ✅ | 0 | Safe to delete |
-| `wip/feature` | 62d | ❌ | 3 | **Keep** — unmerged work |
+**Safe to delete**
+| Branch | Age | Evidence |
+|--------|-----|----------|
+| `old/thing` | 94d | 0 unmerged commits |
+| `feat/login` | 71d | Squash-merged in #38, no commits since |
+
+**Keep**
+| Branch | Age | Evidence |
+|--------|-----|----------|
+| `wip/feature` | 62d | 3 commits not in `main` |
 
 ### Pull Requests — N open
 | # | Age | Status | Recommend |
@@ -252,6 +290,6 @@ N branches safe to delete · M needing review · X PRs awaiting action
 ## Reporting Rules
 
 1. **Every recommendation carries its evidence** — dates, commit counts, versions. "Stale branch" is an assertion; "94 days, 0 unmerged commits, no open PR" is a case.
-2. **Separate safe from unsafe.** A branch with unmerged commits never appears in the same list as one without.
+2. **Separate safe from unsafe.** A branch with work that never landed never appears in the same list as one that's safe to delete.
 3. **Under two minutes to read.** The summary is the deliverable.
 4. **Silence is fine.** A clean repo gets a short report, not manufactured findings.

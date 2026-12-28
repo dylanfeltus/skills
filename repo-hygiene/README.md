@@ -8,7 +8,7 @@ Copy the `repo-hygiene` folder into your agent's skills directory.
 
 ## What's Inside
 
-- **Branch staleness detection** with a mandatory unmerged-commit safety gate
+- **Branch staleness detection** with a mandatory unmerged-work safety gate that understands squash merges
 - **PR triage matrix** — abandoned / stale / blocked / ready / draft-forgotten / conflicted, each with a recommended action
 - **Issue triage** that flags and never closes
 - **README drift detection** — declared Node version, documented scripts, and env vars checked against what the repo actually contains
@@ -16,7 +16,7 @@ Copy the `repo-hygiene` folder into your agent's skills directory.
 
 ## Design Notes
 
-**"Merged" is not enough to delete a branch.** The gate is `git log origin/$DEFAULT..$BRANCH` returning empty. Commits pushed *after* a merge are common, and they're exactly the work people lose to enthusiastic cleanup. Branches with unmerged commits are never listed alongside safe ones.
+**"Merged" is not enough to delete a branch.** Commits pushed *after* a merge are common, and they're exactly the work people lose to enthusiastic cleanup. A branch is only called safe if it has no unmerged commits, or if its tip is exactly the commit its PR merged. The second check matters because squash merges make every merged branch look unmerged. Branches with unlanded work are never listed alongside safe ones.
 
 **It doesn't assume `main`.** The default branch is resolved first and used throughout. `master`, `develop`, and `trunk` are all still in the wild.
 
@@ -37,7 +37,7 @@ Copy the `repo-hygiene` folder into your agent's skills directory.
 
 ## Requirements
 
-Either the `gh` CLI (authenticated) or GitHub MCP tools, plus local `git` for branch comparison. Examples use `gh`.
+Either the `gh` CLI (authenticated) or GitHub MCP tools, plus local `git` for branch comparison and `jq`. Examples use `gh`.
 
 ## License
 
