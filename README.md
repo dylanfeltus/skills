@@ -45,6 +45,7 @@ Skills are structured instructions that give AI agents domain expertise and syst
 | Skill | Description | Auth Required |
 |-------|-------------|---------------|
 | [recursive-improvement](./recursive-improvement/) | Generate → Evaluate → Improve loop for higher-quality output | ❌ None |
+| [anti-yes-man](./anti-yes-man/) | Anti-gaslighting — flags contradictions, skips the flattery, re-checks when challenged, separates facts from guesses | ❌ None |
 
 ## Install
 
