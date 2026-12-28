@@ -61,15 +61,18 @@ new PerformanceObserver(list => {
 }).observe({ type: 'layout-shift', buffered: true });
 
 // INP proxy — worst observed interaction latency.
-// Requires actual interaction to mean anything.
+// interactionId is non-zero only for clicks, taps, and key presses. Without
+// that check, hovering over an element with a slow handler reads as bad INP.
+// __inp stays undefined until a real interaction takes 16ms or longer.
 let worst = 0;
 new PerformanceObserver(list => {
-  for (const e of list.getEntries()) if (e.duration > worst) worst = e.duration;
-  window.__inp = worst;
+  for (const e of list.getEntries()) {
+    if (e.interactionId && e.duration > worst) window.__inp = worst = e.duration;
+  }
 }).observe({ type: 'event', buffered: true, durationThreshold: 16 });
 ```
 
-Let the page settle (3s+), interact with it if you want a usable INP number, then read `__lcp`, `__cls`, `__inp`.
+Let the page settle (3s+), interact with it if you want a usable INP number, then read `__lcp`, `__cls`, `__inp`. If `__inp` is undefined, report INP as "not measured", or "under 16ms" if you did interact with the page. Never report it as 0.
 
 Also identify *what* the LCP element actually is — it's usually the fix:
 
@@ -118,6 +121,17 @@ const kb = rs => Math.round(rs.reduce((s, r) => s + size(r), 0) / 1024);
 const isFont = r => /\.(woff2?|ttf|otf|eot)(\?|$)/i.test(r.name) || r.initiatorType === 'font';
 const opaque = res.filter(r => !r.transferSize && !r.decodedBodySize);
 
+// Compare hostnames, not the whole URL: ?ref=yoursite.com in a tracker's query
+// string would otherwise make it look first-party. Subdomains count as first-party.
+const site = location.hostname.replace(/^www\./, '');
+const isThirdParty = r => {
+  try {
+    const host = new URL(r.name).hostname;
+    return !!host && host !== site && !host.endsWith('.' + site);
+  } catch { return false; }
+};
+const third = res.filter(isThirdParty);
+
 ({
   total: res.length,
   weightKB: kb(res),
@@ -135,8 +149,8 @@ const opaque = res.filter(r => !r.transferSize && !r.decodedBodySize);
   headStylesheets: document.querySelectorAll('head link[rel="stylesheet"]').length,
 
   // Third party
-  thirdParty: res.filter(r => !r.name.includes(location.hostname)).length,
-  thirdPartyKB: kb(res.filter(r => !r.name.includes(location.hostname))),
+  thirdParty: third.length,
+  thirdPartyKB: kb(third),
 
   // Hints
   preconnect: document.querySelectorAll('link[rel="preconnect"]').length,
@@ -161,14 +175,22 @@ Also check for the classic CLS cause — images without reserved space:
 
 ```javascript
 // EITHER dimension missing leaves the box unreserved: one alone doesn't
-// establish the aspect ratio before the image loads.
+// establish the aspect ratio before the image loads. Space can be reserved by
+// HTML attributes, by aspect-ratio, or by a CSS width and height.
 [...document.querySelectorAll('img')].filter(i => {
-  const hasBoth = i.getAttribute('width') && i.getAttribute('height');
-  const ratio = i.style.aspectRatio || getComputedStyle(i).aspectRatio;
-  const hasRatio = ratio && ratio !== 'auto';
-  return !hasBoth && !hasRatio;
+  const cs = getComputedStyle(i);
+  if (cs.display === 'none' || ['absolute', 'fixed'].includes(cs.position)) return false;
+  if (i.getAttribute('width') && i.getAttribute('height')) return false;
+  if (cs.aspectRatio && cs.aspectRatio !== 'auto') return false;
+  // getComputedStyle gives the rendered pixels even for height: auto.
+  // computedStyleMap keeps "auto", which is what we need to know.
+  const css = p => i.computedStyleMap?.().get(p)?.toString() ?? 'auto';
+  const h = css('height');
+  return css('width') === 'auto' || h === 'auto' || h.includes('%');
 }).map(i => i.currentSrc || i.src);
 ```
+
+This lists candidates. An image inside a fixed-size container can appear here without causing a shift, so confirm against the measured CLS before reporting it.
 
 ---
 
@@ -221,7 +243,7 @@ Map the symptom to its usual cause rather than listing generic advice:
 | Metric | Value | Rating |
 |--------|-------|--------|
 | LCP | X.Xs | 🟢/🟡/🔴 |
-| INP | Xms | 🟢/🟡/🔴 (lab proxy) |
+| INP | Xms or "not measured" | 🟢/🟡/🔴 (lab proxy) |
 | CLS | 0.XX | 🟢/🟡/🔴 |
 
 **LCP element:** `[tag/selector]` — [what it is]
